@@ -892,8 +892,9 @@ public class HttpPostMultipartRequestDecoder implements InterfaceHttpPostRequest
      */
     @Override
     public void destroy() {
-        checkDestroyed();
+        // Release all data items, including those not yet pulled
         cleanFiles();
+
         destroyed = true;
 
         if (undecodedChunk != null && undecodedChunk.refCnt() > 0) {
@@ -901,9 +902,13 @@ public class HttpPostMultipartRequestDecoder implements InterfaceHttpPostRequest
             undecodedChunk = null;
         }
 
-        // release all data which was not yet pulled
+        // release all data which was not yet pulled and not already released by cleanFiles()
+        // (in-memory data is not registered with the factory, so cleanFiles() does not release it)
         for (int i = bodyListHttpDataRank; i < bodyListHttpData.size(); i++) {
-            bodyListHttpData.get(i).release();
+            InterfaceHttpData data = bodyListHttpData.get(i);
+            if (data.refCnt() > 0) {
+                data.release();
+            }
         }
     }
 
@@ -1714,8 +1719,10 @@ public class HttpPostMultipartRequestDecoder implements InterfaceHttpPostRequest
                 sb.append(HttpConstants.SP);
             } else if (nextChar == HttpConstants.HT) {
                 sb.append(HttpConstants.SP);
-            } else if (nextChar == HttpConstants.DOUBLE_QUOTE) {
-                // nothing added, just removes it
+            } else if (nextChar == HttpConstants.DOUBLE_QUOTE || nextChar == HttpConstants.BACKSLASH) {
+                // nothing added, just removes double quote and backslash
+            } else if (nextChar < HttpConstants.SP || nextChar == HttpConstants.DEL) {
+                sb.append((char) HttpConstants.SP);
             } else {
                 sb.append(nextChar);
             }

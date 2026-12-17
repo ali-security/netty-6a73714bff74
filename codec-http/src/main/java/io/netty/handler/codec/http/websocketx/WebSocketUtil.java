@@ -18,6 +18,7 @@ package io.netty.handler.codec.http.websocketx;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.base64.Base64;
+import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.util.CharsetUtil;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -102,6 +103,33 @@ final class WebSocketUtil {
      */
     static int randomNumber(int minimum, int maximum) {
         return (int) (Math.random() * maximum + minimum);
+    }
+
+    /**
+     * Returns {@code true} if one of the comma separated values of the header with the given {@code name} is equal
+     * to {@code value}, ignoring case and the whitespace around each value.
+     *
+     * @param headers The headers to check
+     * @param name The name of the header
+     * @param value The value to look for
+     * @return {@code true} if the value was found, otherwise {@code false}
+     */
+    static boolean containsValueIgnoreCase(HttpHeaders headers, String name, String value) {
+        for (String headerValue : headers.getAll(name)) {
+            int begin = 0;
+            for (;;) {
+                int end = headerValue.indexOf(',', begin);
+                String token = end == -1 ? headerValue.substring(begin) : headerValue.substring(begin, end);
+                if (token.trim().equalsIgnoreCase(value)) {
+                    return true;
+                }
+                if (end == -1) {
+                    break;
+                }
+                begin = end + 1;
+            }
+        }
+        return false;
     }
 
     /**

@@ -51,6 +51,8 @@ import java.util.Queue;
  * converts them into {@link ByteBuf}s.
  */
 public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpRequest, HttpObject> {
+    public static final int DEFAULT_MAX_PIPELINE_DEPTH = 128;
+    private static final int CONTINUE_CODE = HttpResponseStatus.CONTINUE.code();
 
     private enum State {
         PASS_THROUGH,
@@ -58,10 +60,24 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
         AWAIT_CONTENT
     }
 
+    private final int maxPipelineDepth;
     private final Queue<String> acceptEncodingQueue = new ArrayDeque<String>();
     private String acceptEncoding;
     private EmbeddedChannel encoder;
     private State state = State.AWAIT_HEADERS;
+
+    public HttpContentEncoder() {
+        this(DEFAULT_MAX_PIPELINE_DEPTH);
+    }
+
+    public HttpContentEncoder(int maxPipelineDepth) {
+        super(HttpRequest.class, HttpObject.class);
+        if (maxPipelineDepth <= 0) {
+            throw new IllegalArgumentException(
+                    "maxPipelineDepth: " + maxPipelineDepth + " (expected: > 0)");
+        }
+        this.maxPipelineDepth = maxPipelineDepth;
+    }
 
     @Override
     public boolean acceptOutboundMessage(Object msg) throws Exception {
@@ -71,6 +87,9 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
     @Override
     protected void decode(ChannelHandlerContext ctx, HttpRequest msg, List<Object> out)
             throws Exception {
+        if (maxPipelineDepth <= acceptEncodingQueue.size()) {
+            throw new IllegalStateException("maxPipelineDepth exceeded: " + maxPipelineDepth);
+        }
         String acceptedEncoding = msg.headers().get(HttpHeaders.Names.ACCEPT_ENCODING);
         if (acceptedEncoding == null) {
             acceptedEncoding = HttpHeaders.Values.IDENTITY;
@@ -89,6 +108,17 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
 
                 final HttpResponse res = (HttpResponse) msg;
 
+                if (res.getStatus().code() != CONTINUE_CODE) {
+                    // Get the list of encodings accepted by the peer. This must also be done for responses that
+                    // are passed through, so that every request accounted against maxPipelineDepth is released
+                    // once its response is written. A 100 (Continue) response is followed by another response
+                    // for the same request, so it must not consume the queued encoding.
+                    acceptEncoding = acceptEncodingQueue.poll();
+                    if (acceptEncoding == null) {
+                        throw new IllegalStateException("cannot send more responses than requests");
+                    }
+                }
+
                 /*
                  * per rfc2616 4.3 Message Body
                  * All 1xx (informational), 204 (no content), and 304 (not modified) responses MUST NOT include a
@@ -103,12 +133,6 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
                         state = State.PASS_THROUGH;
                     }
                     break;
-                }
-
-                // Get the list of encodings accepted by the peer.
-                acceptEncoding = acceptEncodingQueue.poll();
-                if (acceptEncoding == null) {
-                    throw new IllegalStateException("cannot send more responses than requests");
                 }
 
                 if (isFull) {
